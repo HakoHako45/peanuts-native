@@ -95,7 +95,7 @@ jobs:
           GRADLE_INIT
           cd android/app
           chmod +x gradlew
-          NX_GAMES=$(python3 -c 'import pathlib; ids=[l.strip() for l in pathlib.Path("../../peanuts/release-titles.txt").read_text().splitlines() if l.strip()]; g=[x.strip() for x in pathlib.Path("gradle.properties").read_text().splitlines() if l.startswith("nxGames=") for x in l.split("=",1)[1].split(",") if x.strip()]; print(",".join(dict.fromkeys(ids+g)))')
+          NX_GAMES=$(python3 -c 'import pathlib; ids=[l.strip() for l in pathlib.Path("../../peanuts/release-titles.txt").read_text().splitlines() if l.strip()]; g=[y.strip() for x in pathlib.Path("gradle.properties").read_text().splitlines() if x.startswith("nxGames=") for y in x.split("=",1)[1].split(",") if x.strip()]; print(",".join(dict.fromkeys(ids+g)))')
           ./gradlew apk \
             --init-script "$RUNNER_TEMP/mirror.init.gradle" \
             -PnxApp=peanuts \

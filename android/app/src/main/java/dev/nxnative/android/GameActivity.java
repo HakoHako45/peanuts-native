@@ -682,6 +682,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         {   // Time of day (the launcher's System › Time of day): the host's DM_TIME, so a game with a day/night cycle can be started at a chosen time
             String tod = Prefs.timeOverride(this);
             if (!tod.isEmpty()) env.add("DM_TIME=" + tod);
+            else { long off = dev.peanuts.amiibo.AmiiboStore.timeOffsetSec(this); if (off != 0) env.add("DM_TIME_OFFSET=" + off); }   // PEANUTS: live Amiibo clock offset
         }
         if (prof != null && prof.vegetationDetail && !Prefs.fullVegetation(this, id)) env.add("DM_VK_VEGETATION=0");
         if (prof != null) env.addAll(prof.optionsEnv(optEnv -> Prefs.gameOption(this, id, optEnv)));
@@ -1128,6 +1129,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // Read once the game has run a while (the host finds the game's limiter after it starts); the in-game panel updates it too
             ui.postDelayed(this::noteOwnRate, 30000);
             hostRunning = true;
+            dev.peanuts.amiibo.AmiiboPanel.onGameStart(this);   // PEANUTS: load key_retail.bin into virtual NFC
             prewarmTick();   // PEANUTS: startup shader progress
             if ("java".equals(testCrash)) { Native.note("[RED] DM_TEST_CRASH=java: an exception on the main thread in 10 s"); ExitWatch.testCrash(ui); }   // =native: nxlaunch.c
             if (readinessLine != null) Native.note(readinessLine + (triedAnyway ? "; the player chose Try anyway" : ""));   // the readiness check (readinessHold)
@@ -1303,6 +1305,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         rotationWatch.pause();   // PEANUTS: #811 (onPause did it already; a destroy without one keeps no listener)
         dev.peanuts.Companion.stop();   // PEANUTS
         dev.peanuts.launch.PlayTime.flush(this);   // PEANUTS: total play time, what is still in memory
+        dev.peanuts.amiibo.AmiiboPanel.flushDirty(this);   // PEANUTS: save any flushed amiibo .bin writes
         TextInput.gone(this);
         UserPicker.gone(this);
         CtrlScreen.gone(this);

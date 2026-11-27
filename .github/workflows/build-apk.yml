@@ -1,0 +1,115 @@
+name: Build Amiibo APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'dm/**'
+      - 'peanuts/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+    inputs:
+      pack_engine:
+        description: 'Pack engine (native = full on-device packer; fake = fast dev build)'
+        required: true
+        default: 'native'
+        type: choice
+        options:
+          - native
+          - fake
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install Python fontTools (button icons font)
+        run: python3 -m pip install fonttools
+
+      - name: Install Android SDK 36, Build-Tools 35, NDK 28.2 & CMake 3.22.1
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMAN="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMAN" --licenses >/dev/null || true
+          "$SDKMAN" "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Setup .NET 10 (only for native pack engine)
+        if: ${{ (github.event.inputs.pack_engine || 'native') == 'native' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache on-device stage (native)
+        if: ${{ (github.event.inputs.pack_engine || 'native') == 'native' }}
+        id: stage-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/stage-work/stage
+          key: stage-v1-${{ hashFiles('android/ondevice/build.sh', 'dm/gfx/tools/dmsh_xlate_android/**', 'dm/peanuts/pack_worker/**', 'dm/third_party/zstd-zbic/**', 'dm/gfx/tools/cra_unscramble.c') }}
+
+      - name: Build on-device stage (only for native pack engine)
+        if: ${{ (github.event.inputs.pack_engine || 'native') == 'native' }}
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: |
+          if [ "${{ steps.stage-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get update && sudo apt-get install -y zsh ninja-build perl
+            peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/stage-work" all
+          else
+            echo "Using cached on-device stage!"
+          fi
+          echo "NX_PACK_STAGE=$RUNNER_TEMP/stage-work/stage" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Peanuts Amiibos APK
+        env:
+          ENGINE: ${{ github.event.inputs.pack_engine || 'native' }}
+        run: |
+          cat <<'GRADLE_INIT' > "$RUNNER_TEMP/mirror.init.gradle"
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
+              }
+              settings.dependencyResolutionManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2') }
+              }
+          }
+          GRADLE_INIT
+          cd android/app
+          chmod +x gradlew
+          NX_GAMES=$(python3 -c 'import pathlib; ids=[l.strip() for l in pathlib.Path("../../peanuts/release-titles.txt").read_text().splitlines() if l.strip()]; g=[x.strip() for x in pathlib.Path("gradle.properties").read_text().splitlines() if l.startswith("nxGames=") for x in l.split("=",1)[1].split(",") if x.strip()]; print(",".join(dict.fromkeys(ids+g)))')
+          ./gradlew apk \
+            --init-script "$RUNNER_TEMP/mirror.init.gradle" \
+            -PnxApp=peanuts \
+            -PnxAppId=amiibos \
+            -PnxLabel="Peanuts Amiibos" \
+            -PnxVersion=0.1.9 \
+            -PnxVersionCode=10 \
+            -PnxGames="$NX_GAMES" \
+            -PnxPackEngine="$ENGINE" \
+            --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: peanuts-amiibos-apk-${{ github.event.inputs.pack_engine || 'native' }}
+          path: android/app/out/*.apk
+          retention-days: 14

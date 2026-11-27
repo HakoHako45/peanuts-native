@@ -399,6 +399,7 @@ public final class Rail {
             case "Cheats": return "cheats";
             case "Mods": return "mods";
             case "Controls": return "controller";
+            case "Amiibo": return "game";
             default: return "settings";
         }
     }

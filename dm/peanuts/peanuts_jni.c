@@ -86,3 +86,66 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_haptic(JNIEnv *env, jclass cls) {
     if (kind < 0) kind = 0; if (kind > 15) kind = 15;
     return (kind << 25) | (respect ? (1 << 24) : 0) | (amp8 << 16) | ms;
 }
+
+// ---- PEANUTS: Amiibo & Live Clock Offset JNI ----
+#include <stdint.h>
+
+#pragma weak nxhost_peanuts_time_offset_set
+void nxhost_peanuts_time_offset_set(int64_t offset_sec);
+#pragma weak nxhost_peanuts_time_offset_get
+int64_t nxhost_peanuts_time_offset_get(void);
+#pragma weak nxhost_peanuts_amiibo_set_keys
+int nxhost_peanuts_amiibo_set_keys(const uint8_t *keys, int len);
+#pragma weak nxhost_peanuts_amiibo_place
+int nxhost_peanuts_amiibo_place(const uint8_t *bin, int len, const char *path);
+#pragma weak nxhost_peanuts_amiibo_remove
+void nxhost_peanuts_amiibo_remove(void);
+#pragma weak nxhost_peanuts_amiibo_set_auto_remove
+void nxhost_peanuts_amiibo_set_auto_remove(int enabled);
+#pragma weak nxhost_peanuts_amiibo_status
+int nxhost_peanuts_amiibo_status(char *out, int out_cap);
+#pragma weak nxhost_peanuts_amiibo_take_dirty
+int nxhost_peanuts_amiibo_take_dirty(uint8_t *out540, int cap, char *path_out, int path_cap);
+
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_timeOffsetSet(JNIEnv *env, jclass cls, jlong offsetSec) {
+    (void)env; (void)cls; if (nxhost_peanuts_time_offset_set) nxhost_peanuts_time_offset_set((int64_t)offsetSec);
+}
+JNIEXPORT jlong JNICALL Java_dev_peanuts_Bridge_timeOffsetGet(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls; return nxhost_peanuts_time_offset_get ? (jlong)nxhost_peanuts_time_offset_get() : 0;
+}
+JNIEXPORT jboolean JNICALL Java_dev_peanuts_Bridge_amiiboSetKeys(JNIEnv *env, jclass cls, jbyteArray keys) {
+    (void)cls; if (!keys || !nxhost_peanuts_amiibo_set_keys) return JNI_FALSE;
+    jsize n = (*env)->GetArrayLength(env, keys); jbyte *p = (*env)->GetByteArrayElements(env, keys, NULL);
+    int ok = p ? nxhost_peanuts_amiibo_set_keys((const uint8_t *)p, (int)n) : 0;
+    if (p) (*env)->ReleaseByteArrayElements(env, keys, p, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_amiiboPlace(JNIEnv *env, jclass cls, jbyteArray bin, jstring path) {
+    (void)cls; if (!bin || !nxhost_peanuts_amiibo_place) return -99;
+    jsize n = (*env)->GetArrayLength(env, bin); jbyte *p = (*env)->GetByteArrayElements(env, bin, NULL);
+    const char *cpath = path ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    int r = p ? nxhost_peanuts_amiibo_place((const uint8_t *)p, (int)n, cpath) : -98;
+    if (cpath) (*env)->ReleaseStringUTFChars(env, path, cpath);
+    if (p) (*env)->ReleaseByteArrayElements(env, bin, p, JNI_ABORT);
+    return r;
+}
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_amiiboRemove(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls; if (nxhost_peanuts_amiibo_remove) nxhost_peanuts_amiibo_remove();
+}
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_amiiboSetAutoRemove(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)env; (void)cls; if (nxhost_peanuts_amiibo_set_auto_remove) nxhost_peanuts_amiibo_set_auto_remove(enabled ? 1 : 0);
+}
+JNIEXPORT jstring JNICALL Java_dev_peanuts_Bridge_amiiboStatus(JNIEnv *env, jclass cls) {
+    (void)cls; char buf[2048] = ""; if (nxhost_peanuts_amiibo_status) nxhost_peanuts_amiibo_status(buf, sizeof buf);
+    return (*env)->NewStringUTF(env, buf);
+}
+JNIEXPORT jbyteArray JNICALL Java_dev_peanuts_Bridge_amiiboTakeDirty(JNIEnv *env, jclass cls, jobjectArray pathOut) {
+    (void)cls; if (!nxhost_peanuts_amiibo_take_dirty) return NULL;
+    uint8_t raw[540]; char pbuf[1024] = "";
+    int n = nxhost_peanuts_amiibo_take_dirty(raw, sizeof raw, pbuf, sizeof pbuf);
+    if (n <= 0) return NULL;
+    if (pathOut && (*env)->GetArrayLength(env, pathOut) >= 1) (*env)->SetObjectArrayElement(env, pathOut, 0, (*env)->NewStringUTF(env, pbuf));
+    jbyteArray arr = (*env)->NewByteArray(env, n);
+    if (arr) (*env)->SetByteArrayRegion(env, arr, 0, n, (const jbyte *)raw);
+    return arr;
+}

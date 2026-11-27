@@ -88,4 +88,22 @@ public final class Bridge {
 
     public static int pageWidth() { try { return frameSize() >>> 16; } catch (UnsatisfiedLinkError e) { return 0; } }
     public static int pageHeight() { try { return frameSize() & 0xffff; } catch (UnsatisfiedLinkError e) { return 0; } }
+
+    // ---- PEANUTS: Amiibo & Live Clock Offset ----
+    public static native void timeOffsetSet(long offsetSec);
+    public static native long timeOffsetGet();
+    public static native boolean amiiboSetKeys(byte[] keys160);
+    public static native int amiiboPlace(byte[] bin, String path);
+    public static native void amiiboRemove();
+    public static native void amiiboSetAutoRemove(boolean enabled);
+    public static native String amiiboStatus();
+    public static native byte[] amiiboTakeDirty(String[] pathOut);
+
+    public static void timeOffsetSetSafe(long offsetSec) { try { timeOffsetSet(offsetSec); } catch (UnsatisfiedLinkError ignored) {} }
+    public static boolean amiiboSetKeysSafe(byte[] keys) { try { return amiiboSetKeys(keys); } catch (UnsatisfiedLinkError e) { return false; } }
+    public static int amiiboPlaceSafe(byte[] bin, String path) { try { return amiiboPlace(bin, path); } catch (UnsatisfiedLinkError e) { return -99; } }
+    public static void amiiboRemoveSafe() { try { amiiboRemove(); } catch (UnsatisfiedLinkError ignored) {} }
+    public static void amiiboSetAutoRemoveSafe(boolean enabled) { try { amiiboSetAutoRemove(enabled); } catch (UnsatisfiedLinkError ignored) {} }
+    public static String amiiboStatusSafe() { try { return amiiboStatus(); } catch (UnsatisfiedLinkError e) { return ""; } }
+    public static byte[] amiiboTakeDirtySafe(String[] pathOut) { try { return amiiboTakeDirty(pathOut); } catch (UnsatisfiedLinkError e) { return null; } }
 }

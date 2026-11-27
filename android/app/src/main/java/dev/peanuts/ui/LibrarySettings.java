@@ -54,6 +54,7 @@ public final class LibrarySettings {
         card.addView(keysRow.view);
         fontsRow = new PUi.Setting(a, "🔤", "Firmware", Haptics.on(Haptics.Word.TICK, v -> pickFirmwareSource(a))).chevron(a);
         card.addView(fontsRow.view);
+        card.addView(new PUi.Setting(a, "🏷️", "Amiibo shelf", Haptics.on(Haptics.Word.TICK, v -> dev.peanuts.amiibo.AmiiboActivity.open(a))).value(dev.peanuts.amiibo.AmiiboStore.summary(a)).chevron(a).view);   // PEANUTS: Amiibo shelf
         PUi.add(card, PUi.body(a, KEYS_FIRMWARE_GUIDANCE), 12);
         card.addView(new PUi.Setting(a, "🔄", "Rescan", Haptics.on(Haptics.Word.CLICK, v -> { Library.rescan(a); Toast.makeText(a, "Looking in the folders again", Toast.LENGTH_SHORT).show(); }))
                 .value("Reads the folders again").chevron(a).view);

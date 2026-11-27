@@ -39,6 +39,7 @@ public final class SettingsHelp {
         put(m, "Keys", "Your console's prod.keys. The app needs them to read inside NSP and XCI files and to build a game. They stay inside the app.", null);
         put(m, "Firmware", "Your console's firmware, from a folder or a .zip. The app takes its fonts and Mii parts from it. Use the same version as your keys.", null);
         put(m, "Time of day", "The clock a game sees from its next start.", "The phone's clock");
+        put(m, "Amiibo shelf", "Your key_retail.bin and imported .bin amiibos, and the live Switch clock offset.", null);
         // Graphics
         put(m, "GPU driver", "The Vulkan driver games run on: the phone's own, or one you installed. A game can have its own.", "System");
         put(m, "Console mode", "Docked draws as on a TV, up to 1080p. Handheld draws as on the Switch's own screen, up to 720p, which is lighter. Unset, each game uses its own mode.", "Each game's own");

@@ -48,6 +48,20 @@ static int64_t host_rt_ns(void) { pthread_once(&g_anchor_once, rt_anchor); retur
 // follows the host clock at that offset. DM_FIXED_TIME= keeps precedence (a replay needs the same calendar time every run).
 // PEANUTS: both are an offset from the host's real-time clock, fixed at the first call; *steady gets the steady clock's seconds of the same reading (issue #329)
 static int uc_mode = -1; static int64_t uc_arg;   // -1 host clock, 0 offset (DM_TIME_OFFSET, or DM_TIME's start minus the host clock at the first call)   // PEANUTS
+// PEANUTS begin: live clock offset adjustable at run time from Android UI (steady clock stays untouched).
+static _Atomic int64_t g_pn_live_offset_s;
+static _Atomic int g_pn_live_override;
+static _Atomic uint32_t g_pn_live_offset_gen;
+void dm_time_set_live_offset(int64_t offset_sec) {
+    atomic_store(&g_pn_live_offset_s, offset_sec);
+    atomic_store(&g_pn_live_override, 1);
+    atomic_fetch_add(&g_pn_live_offset_gen, 1);
+}
+int64_t dm_time_get_live_offset(void) {
+    if (atomic_load(&g_pn_live_override)) return atomic_load(&g_pn_live_offset_s);
+    return uc_mode == 0 ? uc_arg : 0;
+}
+// PEANUTS end
 // PEANUTS: set once under pthread_once, so a thread that comes second never reads the mode before its offset (issue #329)
 static void user_clock_init(void) {
     int64_t now_ns = host_rt_ns();   // PEANUTS: the anchored real-time clock (PR #365)
@@ -73,7 +87,8 @@ static void user_clock(int64_t *sec, int64_t *nsec, int64_t *steady) {
     int64_t now_ns = host_rt_ns();   // PEANUTS: the one reading (issue #329), of the anchored real-time clock (its follow-up)
     // PEANUTS: the user clock and the steady clock from the one reading (issue #329)
     *steady = now_ns / 1000000000;
-    *sec = now_ns / 1000000000 + (uc_mode == 0 ? uc_arg : 0); *nsec = now_ns % 1000000000;
+    int64_t off = atomic_load(&g_pn_live_override) ? atomic_load(&g_pn_live_offset_s) : (uc_mode == 0 ? uc_arg : 0);
+    *sec = now_ns / 1000000000 + off; *nsec = now_ns % 1000000000;   // PEANUTS: live clock offset
 }
 // PEANUTS begin: the user time (DM_FIXED_TIME first) and a steady time point of one reading, so a snapshot's or a context's two never fall in different seconds (issue #329)
 static void host_now(int64_t *user, int64_t *user_ns, uint8_t *tp) {
@@ -122,14 +137,16 @@ HLE_FORCE("_ZN2nn4time37GetStandardSteadyClockCurrentTimespecEP8timespec", "C li
 // PEANUTS: the host clock here is the anchored one (host_rt_ns), which a set of the device's clock does not move within a run; a sleep, which the guest ticks do not count, still renews it
 HLE_FORCE("_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", "user clock context from the time service; the host's user clock over its steady clock, renewed when the host clock is set",
           Result, h_time_GetContext, uint8_t *out) {
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint8_t ctx[0x20]; static int64_t drift; static int made;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint8_t ctx[0x20]; static int64_t drift; static int made; static uint32_t last_gen;   // PEANUTS
     pthread_mutex_lock(&mu);   // PEANUTS: read under the lock, so a context of an older reading never replaces a newer one (issue #329)
     uint8_t tp[0x18]; int64_t now; host_now(&now, NULL, tp);   // PEANUTS: one reading, so the offset is the custom time's own (0 on the phone's clock), issue #329
     int64_t d = now - (int64_t)(guest_ns() / 1000000000ull);
     // PEANUTS: the guest-tick rule renews the context after a sleep, whose offset is the same: the guest ticks stop in deep sleep (CLOCK_MONOTONIC) and while the guest
     // clock is frozen, and Unity's clock, its last GetCurrentTime plus the ticks since, re-reads the time only when the context changes; a renewal with the same offset is
     // no user clock change (CalculateStandardUserSystemClockDifferenceByUser compares offsets)
-    if (!made || (fixed_time() < 0 && llabs(d - drift) > 1)) {
+    uint32_t cur_gen = atomic_load(&g_pn_live_offset_gen);
+    if (!made || cur_gen != last_gen || (fixed_time() < 0 && llabs(d - drift) > 1)) {   // PEANUTS: renew on live clock change
+        last_gen = cur_gen;
         int64_t off = now - *(const int64_t *)tp; memcpy(ctx, &off, 8); memcpy(ctx + 8, tp, 0x18);
         if (made) LOG("time: host clock moved %+lld s against the guest ticks, new user clock context", (long long)(d - drift));
         drift = d; made = 1;

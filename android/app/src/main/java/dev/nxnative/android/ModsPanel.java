@@ -32,7 +32,7 @@ import dev.peanuts.mods.ModsTab;
 final class ModsPanel {
     private ModsPanel() {}
 
-    static final String MODS = "Mods", CHEATS = "Cheats";
+    static final String MODS = "Mods", CHEATS = "Cheats", AMIIBO = "Amiibo";   // PEANUTS: Amiibo tab
     private static final String[] BASE = {"Performance", "Display", "Controls", "General"};
     private static boolean shows, opened;   // shows: the Cheats tab shows (General's cheat switches go there)
 
@@ -48,6 +48,7 @@ final class ModsPanel {
         if (shows) names.add(CHEATS);
         if (mods) names.add(MODS);
         names.add("Controls");
+        names.add(AMIIBO);   // PEANUTS: Amiibo tab
         names.add("General");
         SidePanel.TAB_NAMES = names.toArray(new String[0]);
         SidePanel.TAB_CONTROLS = names.indexOf("Controls");
@@ -62,6 +63,7 @@ final class ModsPanel {
     static boolean build(SidePanel p, Activity a, LinearLayout box, int tab) {
         String name = SidePanel.TAB_NAMES[Math.min(tab, SidePanel.TAB_NAMES.length - 1)];
         ModsTab.lastTab(a, name);
+        if (AMIIBO.equals(name)) { ModsTab.left(); dev.peanuts.amiibo.AmiiboPanel.build(a, box, p::close, () -> {}); return true; }   // PEANUTS: Amiibo tab
         if (!MODS.equals(name) && !CHEATS.equals(name)) { ModsTab.left(); return false; }
         ModsTab.fill(a, box, new ModsTab.Host() {
             @Override public void close() { p.close(); }

@@ -887,7 +887,9 @@ final class SidePanel extends FrameLayout {
 
     /** Twice a second while open: what the game runs at, which caps it can hold, and the frame generation's state */
     private void refresh() {
-        if (!open || tab != TAB_PERF) return;   // only Performance has live lines (showTab calls it again)
+        if (!open) return;
+        if (ModsPanel.AMIIBO.equals(TAB_NAMES[Math.min(tab, TAB_NAMES.length - 1)])) { dev.peanuts.amiibo.AmiiboPanel.tick(act, box); removeCallbacks(tick); postDelayed(tick, 500); return; }   // PEANUTS: live clock & NFC status
+        if (tab != TAB_PERF) return;   // only Performance has live lines (showTab calls it again)
         String[] f = Native.fpsCapStatus().split(" ");
         int cap = Integer.parseInt(f[0]), rates = Integer.parseInt(f[1]), now = Integer.parseInt(f[2]);
         if (Prefs.limited(game())) {   // the frame limiter's caps are always available

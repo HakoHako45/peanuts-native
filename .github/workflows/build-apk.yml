@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # versionName / versionCode of the APK (no gradle.properties or file holds both; peanuts/VERSION carries the same 0.1.9 for the build tag)
+  NX_VERSION: '0.1.9'
+  NX_VERSION_CODE: '10'
+
 jobs:
   build-apk:
     runs-on: ubuntu-24.04
@@ -95,17 +100,56 @@ jobs:
           GRADLE_INIT
           cd android/app
           chmod +x gradlew
-          NX_GAMES=$(python3 -c 'import pathlib; ids=[l.strip() for l in pathlib.Path("../../peanuts/release-titles.txt").read_text().splitlines() if l.strip()]; g=[y.strip() for x in pathlib.Path("gradle.properties").read_text().splitlines() if x.startswith("nxGames=") for y in x.split("=",1)[1].split(",") if x.strip()]; print(",".join(dict.fromkeys(ids+g)))')
+          NX_GAMES=$(python3 -c 'import pathlib; ids=[l.strip() for l in pathlib.Path("../../peanuts/release-titles.txt").read_text().splitlines() if l.strip()]; g=[y.strip() for x in pathlib.Path("gradle.properties").read_text().splitlines() if x.startswith("nxGames=") for y in x.split("=",1)[1].split(",") if y.strip()]; print(",".join(dict.fromkeys(ids+g)))')
           ./gradlew apk \
             --init-script "$RUNNER_TEMP/mirror.init.gradle" \
             -PnxApp=peanuts \
             -PnxAppId=amiibos \
             -PnxLabel="Peanuts Amiibos" \
-            -PnxVersion=0.1.9 \
-            -PnxVersionCode=10 \
+            -PnxVersion="$NX_VERSION" \
+            -PnxVersionCode="$NX_VERSION_CODE" \
             -PnxGames="$NX_GAMES" \
             -PnxPackEngine="$ENGINE" \
             --no-daemon
+
+      # Without these secrets the APK keeps Gradle's debug signature, which is a fresh key on every runner: such a build cannot install over an earlier one.
+      # With them it is re-signed here with the same key every time, so updates install over an installed copy.
+      - name: Check for the CI signing key
+        id: keycheck
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KSP: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KA: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KP: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS" ] && [ -n "$KSP" ] && [ -n "$KA" ] && [ -n "$KP" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No CI signing key: the APK keeps Gradle's debug signature"
+          fi
+
+      - name: Sign with the CI key
+        if: steps.keycheck.outputs.present == 'true'
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(android/app/out/*.apk)
+          [ "${#apks[@]}" -gt 0 ] || { echo "No APK in android/app/out"; exit 1; }
+          ks="$RUNNER_TEMP/ci-keystore.jks"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$ks"
+          apksigner="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          for apk in "${apks[@]}"; do
+            "$apksigner" sign --ks "$ks" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" --key-pass env:ANDROID_KEY_PASSWORD "$apk"
+            "$apksigner" verify --print-certs "$apk"
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

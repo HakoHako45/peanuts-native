@@ -103,7 +103,11 @@ final class Lsfg {
         env.add("DM_LSFG_MULT=" + multiplier(c));
         env.add("DM_LSFG_TARGET=" + target(c));
         env.add("DM_LSFG_FLOW=" + flow(c));
+        env.add("DM_FG_ENGINE=" + (engine(c) == 1 ? "wfg" : "lsfg"));   // PEANUTS: WFG (dm/gfx/vk_android/wfg), read when the game starts
     }
+
+    /** PEANUTS: the frame generation engine: 0 LSFG (the user's Lossless.dll), 1 WFG (no DLL); the game reads it once, when it starts */
+    static int engine(Context c) { return prefs(c).getInt("lsfg_engine", 0); }
 
     private static RadioGroup choice(Context c, int[] values, int current, String[] labels, java.util.function.IntConsumer pick) {
         RadioGroup g = new RadioGroup(c);
@@ -140,6 +144,8 @@ final class Lsfg {
         st.setText(status);
         st.setTextSize(12);
         box.addView(st);
+        TextView le = new TextView(c); le.setText("Engine (applies when the game starts)"); opts.addView(le);   // PEANUTS: WFG
+        opts.addView(choice(c, new int[]{0, 1}, engine(c), new String[]{"LSFG (Lossless.dll)", "WFG"}, v -> prefs(c).edit().putInt("lsfg_engine", v).commit()));
         TextView l2 = new TextView(c); l2.setText("Target frame rate"); opts.addView(l2);
         opts.addView(choice(c, TARGETS, target(c), new String[]{"Fixed", "60", "90", "120"}, v -> { prefs(c).edit().putInt("lsfg_target", v).commit(); vis.run(); apply.run(); }));
         TextView l1 = new TextView(c); l1.setText("Frames per game frame"); fixed.addView(l1);

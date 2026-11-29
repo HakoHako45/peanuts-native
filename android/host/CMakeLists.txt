@@ -103,6 +103,34 @@ if(NX_LSFG)
   list(APPEND GFX_C ${LSFG_C})
 endif()
 
+# PEANUTS: WFG frame generation (dm/gfx/vk_android/wfg, by qwertypower, MIT): DM_FG_ENGINE=wfg in vka_framegen.c, no Lossless.dll. A static library of 22 compute shaders and the
+# optical flow; its shaders are compiled with the NDK's glslc (shader-tools). It runs on LSFG's pacer, so it is in only with NX_LSFG as well; a missing glslc leaves it out
+# with a warning (-DNX_WFG=OFF leaves it out on purpose)
+option(NX_WFG "WFG frame generation (MIT; needs NX_LSFG and the NDK's glslc)" ON)
+set(NX_WFG_ON OFF)
+if(NX_WFG AND NX_LSFG)
+  if(NOT ANDROID_NDK AND CMAKE_ANDROID_NDK)
+    set(ANDROID_NDK ${CMAKE_ANDROID_NDK})
+  endif()
+  if(CMAKE_HOST_WIN32)
+    set(WFG_GLSLC_TAG windows-x86_64)
+    set(WFG_GLSLC_EXE glslc.exe)
+  elseif(CMAKE_HOST_APPLE)
+    set(WFG_GLSLC_TAG darwin-x86_64)
+    set(WFG_GLSLC_EXE glslc)
+  else()
+    set(WFG_GLSLC_TAG linux-x86_64)
+    set(WFG_GLSLC_EXE glslc)
+  endif()
+  set(GLSLC "${ANDROID_NDK}/shader-tools/${WFG_GLSLC_TAG}/${WFG_GLSLC_EXE}")   # the name wfg/CMakeLists.txt reads
+  if(EXISTS "${GLSLC}")
+    add_subdirectory(${GFX}/vk_android/wfg ${CMAKE_CURRENT_BINARY_DIR}/wfg)
+    set(NX_WFG_ON ON)
+  else()
+    message(WARNING "NX_WFG: glslc not found at ${GLSLC}: building without WFG")
+  endif()
+endif()
+
 # libvpx (VP8 / VP9 movies), as the Makefile builds it: its arm64 configuration is plain NEON C
 file(GLOB_RECURSE VPX_C CONFIGURE_DEPENDS ${TP}/libvpx/*.c)
 add_library(vpx STATIC ${VPX_C})
@@ -153,6 +181,10 @@ function(nxhost_add tgt game)
   target_link_options(${tgt} PRIVATE -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   target_link_libraries(${tgt} PRIVATE vpx dav1d zstddec aaudio mediandk android log m dl z)   # libvulkan.so is opened at run time (vka_dev.c)
+  if(NX_WFG_ON)   # PEANUTS: WFG (dm/gfx/vk_android/wfg): DM_FG_ENGINE=wfg in vka_framegen.c
+    target_link_libraries(${tgt} PRIVATE wfg)
+    target_compile_definitions(${tgt} PRIVATE NX_WFG)
+  endif()
 endfunction()
 
 # PEANUTS: one libnxhost.so for every title (-PnxGenericHost=true), no per-title game_profile.h/vk_prewarm_seed.h custom
@@ -182,6 +214,10 @@ function(nxhost_add_generic tgt)
   target_link_options(${tgt} PRIVATE -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--error-limit=0 -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   set_target_properties(${tgt} PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/libnxhost.map)
   target_link_libraries(${tgt} PRIVATE vpx dav1d zstddec aaudio mediandk android log m dl z)
+  if(NX_WFG_ON)   # PEANUTS: WFG (dm/gfx/vk_android/wfg): DM_FG_ENGINE=wfg in vka_framegen.c
+    target_link_libraries(${tgt} PRIVATE wfg)
+    target_compile_definitions(${tgt} PRIVATE NX_WFG)
+  endif()
 endfunction()
 
 if(NX_GENERIC_HOST)

@@ -289,21 +289,147 @@ final class TouchControls extends View {
         return placeX != 0.5f || placeY != defY();
     }
 
+    // ---- PEANUTS: layout presets. The Default is the layout every earlier version kept (keys group<N>@<screen> and picture@<screen>); a preset made from it keeps its own keys,
+    // with "@p<id>" added. A game uses the preset in preset@<title ID> (the Default when it has none, or once that one is deleted). The graphics self-test has no game and edits the Default
+    private String titleId;
+    private int preset;
+    private String sfx() { return preset == 0 ? "" : "@p" + preset; }
+
+    private int[] presetIds() {
+        java.util.ArrayList<Integer> l = new java.util.ArrayList<>();
+        for (String s : prefs().getString("presets", "").split(",")) {
+            try { if (!s.trim().isEmpty()) l.add(Integer.parseInt(s.trim())); } catch (NumberFormatException e) { /* not a number: skipped */ }
+        }
+        int[] a = new int[l.size()];
+        for (int i = 0; i < a.length; i++) a[i] = l.get(i);
+        return a;
+    }
+
+    private boolean presetExists(int id) {
+        if (id == 0) return true;
+        for (int p : presetIds()) if (p == id) return true;
+        return false;
+    }
+
+    private String presetName(int id) { return id == 0 ? "Default" : prefs().getString("preset_name@" + id, "Preset " + id); }
+
+    /** GameActivity: the game these controls are for; it gets its own preset (preset@<title ID>), the Default when it has none */
+    void setGame(String id) {
+        titleId = id == null || id.isEmpty() || id.equals("null") ? null : id;
+        int p = 0;
+        if (titleId != null) { try { p = Integer.parseInt(prefs().getString("preset@" + titleId, "0")); } catch (NumberFormatException e) { p = 0; } }
+        preset = presetExists(p) ? p : 0;
+        if (prof != null) { load(); relayout(); }
+    }
+
+    private void selectPreset(int id) {
+        if (titleId == null || editing || !presetExists(id)) return;
+        preset = id;
+        prefs().edit().putString("preset@" + titleId, String.valueOf(id)).commit();
+        load(); relayout(); invalidate();
+        Native.note("on-screen controls: preset " + presetName(id) + " for " + titleId);
+    }
+
+    /** A new preset made from the one in use (every screen shape's layout copied), chosen for this game; every edit is saved as it is made, so what is stored is what is shown */
+    private int newPreset(String name) {
+        if (titleId == null || editing) return preset;
+        int[] ids = presetIds();
+        int id = 1;
+        for (int p : ids) if (p >= id) id = p + 1;
+        SharedPreferences sp = prefs();
+        SharedPreferences.Editor e = sp.edit();
+        java.util.regex.Pattern src = java.util.regex.Pattern.compile("^(group[0-9]+|picture)@([^@]+)" + (preset == 0 ? "" : "@p" + preset) + "$");
+        for (java.util.Map.Entry<String, ?> en : sp.getAll().entrySet()) {
+            java.util.regex.Matcher m = src.matcher(en.getKey());
+            if (m.matches() && en.getValue() instanceof String) e.putString(m.group(1) + "@" + m.group(2) + "@p" + id, (String) en.getValue());
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int p : ids) sb.append(p).append(',');
+        sb.append(id);
+        e.putString("presets", sb.toString()).putString("preset_name@" + id, name == null || name.isEmpty() ? "Preset " + id : name);
+        e.putString("preset@" + titleId, String.valueOf(id)).commit();
+        preset = id;
+        load(); relayout(); invalidate();
+        Native.note("on-screen controls: new preset " + presetName(id) + " for " + titleId);
+        return id;
+    }
+
+    /** Deletes a preset; the games that used it go back to the Default */
+    private void deletePreset(int id) {
+        if (id == 0 || !presetExists(id)) return;
+        SharedPreferences sp = prefs();
+        SharedPreferences.Editor e = sp.edit();
+        String tail = "@p" + id;
+        for (String k : new java.util.ArrayList<>(sp.getAll().keySet())) {
+            if (k.endsWith(tail) && (k.startsWith("group") || k.startsWith("picture@"))) e.remove(k);
+            else if (k.startsWith("preset@") && String.valueOf(id).equals(sp.getString(k, ""))) e.remove(k);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int p : presetIds()) if (p != id) sb.append(sb.length() > 0 ? "," : "").append(p);
+        e.putString("presets", sb.toString()).remove("preset_name@" + id).commit();
+        if (preset == id) { preset = 0; load(); relayout(); invalidate(); }
+    }
+
+    private void presetRows(Context ctx, LinearLayout box) {
+        TextView pl = new TextView(ctx);
+        Runnable show = () -> pl.setText("Layout preset for this game: " + presetName(preset) + (preset == 0 ? " (shared by every game)" : ""));
+        show.run();
+        android.widget.Button change = new android.widget.Button(ctx), make = new android.widget.Button(ctx), rename = new android.widget.Button(ctx), del = new android.widget.Button(ctx);
+        change.setText("Change preset…"); make.setText("New preset (a copy of this one)…"); rename.setText("Rename this preset…"); del.setText("Delete this preset");
+        change.setOnClickListener(v -> {
+            int[] ids = presetIds();
+            int[] all = new int[ids.length + 1];
+            String[] names = new String[all.length];
+            int cur = 0;
+            for (int i = 1; i < all.length; i++) all[i] = ids[i - 1];
+            for (int i = 0; i < all.length; i++) { names[i] = presetName(all[i]); if (all[i] == preset) cur = i; }
+            new android.app.AlertDialog.Builder(ctx).setTitle("Layout preset")
+                .setSingleChoiceItems(names, cur, (d, w) -> { selectPreset(all[w]); show.run(); d.dismiss(); })
+                .setNegativeButton("Cancel", null).show();
+        });
+        make.setOnClickListener(v -> {
+            android.widget.EditText nm = new android.widget.EditText(ctx);
+            nm.setHint("Preset name");
+            new android.app.AlertDialog.Builder(ctx).setTitle("New preset").setView(nm)
+                .setPositiveButton("Create", (d, w) -> { newPreset(nm.getText().toString().trim()); show.run(); })
+                .setNegativeButton("Cancel", null).show();
+        });
+        rename.setOnClickListener(v -> {
+            if (preset == 0) { android.widget.Toast.makeText(ctx, "The Default layout keeps its name", android.widget.Toast.LENGTH_SHORT).show(); return; }
+            android.widget.EditText nm = new android.widget.EditText(ctx);
+            nm.setText(presetName(preset));
+            new android.app.AlertDialog.Builder(ctx).setTitle("Rename preset").setView(nm)
+                .setPositiveButton("Rename", (d, w) -> {
+                    String s = nm.getText().toString().trim();
+                    if (!s.isEmpty()) prefs().edit().putString("preset_name@" + preset, s).commit();
+                    show.run();
+                })
+                .setNegativeButton("Cancel", null).show();
+        });
+        del.setOnClickListener(v -> {
+            if (preset == 0) { android.widget.Toast.makeText(ctx, "The Default layout cannot be deleted", android.widget.Toast.LENGTH_SHORT).show(); return; }
+            new android.app.AlertDialog.Builder(ctx).setTitle("Delete " + presetName(preset) + "?").setMessage("Games using it go back to the Default layout.")
+                .setPositiveButton("Delete", (d, w) -> { deletePreset(preset); show.run(); })
+                .setNegativeButton("Cancel", null).show();
+        });
+        box.addView(pl); box.addView(change); box.addView(make); box.addView(rename); box.addView(del);
+    }
+
     private void load() {
         button = toggleButton(getContext());
         for (int g = 0; g < GROUPS; g++) {
-            String[] v = prefs().getString("group" + g + "@" + prof, "0 0 1").split(" ");
+            String[] v = prefs().getString("group" + g + "@" + prof + sfx(), "0 0 1").split(" ");
             try { gdx[g] = Float.parseFloat(v[0]); gdy[g] = Float.parseFloat(v[1]); gsc[g] = Float.parseFloat(v[2]); }
             catch (RuntimeException e) { gdx[g] = 0; gdy[g] = 0; gsc[g] = 1; }
         }
-        String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
+        String[] v = prefs().getString("picture@" + prof + sfx(), "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
     }
 
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
-        for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
+        for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof + sfx(), gdx[g] + " " + gdy[g] + " " + gsc[g]);
+        e.putString("picture@" + prof + sfx(), placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
     private void relayout() { layout(getWidth(), getHeight()); }
@@ -327,6 +453,10 @@ final class TouchControls extends View {
     /** The layout editor: drag a group of controls to move it, pinch it to resize it, drag the picture to move it into the black bars; Done keeps it for this screen shape */
     void startEditLayout() {
         if (editing || prof == null) return;
+        if (titleId != null && preset == 0) {   // PEANUTS: a game on the Default edits a copy of its own
+            newPreset("");
+            android.widget.Toast.makeText(getContext(), "Editing a copy of the Default layout, saved for this game as " + presetName(preset), android.widget.Toast.LENGTH_LONG).show();
+        }
         if (onEditStart != null) onEditStart.run();
         editing = true; shown = true; gamepad = false;
         Native.note("on-screen controls: the layout editor is open (screen " + prof + ")");
@@ -662,6 +792,7 @@ final class TouchControls extends View {
         ed.setText("Edit the controls layout…");
         ed.setOnClickListener(v -> startEditLayout());
         box.addView(ed);
+        if (titleId != null) presetRows(ctx, box);   // PEANUTS: this game's layout preset
     }
 
     /** Whether GameActivity keeps the newest log lines over the picture once the game draws (off by default; the settings dialog's last box) */

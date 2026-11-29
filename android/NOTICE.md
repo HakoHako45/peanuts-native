@@ -117,6 +117,11 @@ license in [dm/third_party/fidelityfx-fsr3](../dm/third_party/fidelityfx-fsr3/LI
 `Lossless.dll` belongs to Lossless Scaling (proprietary, sold separately). It is never in this repository or in an APK: the user supplies their own copy, which the
 launcher finds on the phone or lets the user pick, and copies into the app's private files.
 
+**WFG frame generation** (`dm/gfx/vk_android/wfg`, MIT, "Copyright (c) 2026 qwertypower (DEVAR Entertainment LLC)", [LICENSE](../dm/gfx/vk_android/wfg/LICENSE)) is an alternative to
+LSFG that needs no `Lossless.dll`: Dense Inverse Search and Farneback optical flow and an interpolator, as Vulkan compute shaders. It is taken as it is from
+[Winlator-Ludashi](https://github.com/StevenMXZ/Winlator-Ludashi) (pull request 697; first made for [WinNative](https://github.com/WinNative-Emu/WinNative)); the algorithms are those of
+OpenCV (Apache-2.0) and Till Kroeger's OF_DIS (see the LICENSE). It is off unless `DM_FG_ENGINE=wfg` and runs on LSFG's pacer, so it is in only with `NX_LSFG` (`-DNX_WFG=OFF` leaves it out).
+
 Custom GPU drivers are never in this repository or in an APK either. The launcher's **Download…** (`DriverFetch.java`) fetches a driver zip only when the user
 taps it, from the public GitHub release pages of [MrPurple666/purple-turnip](https://github.com/MrPurple666/purple-turnip),
 [K11MCH1/AdrenoToolsDrivers](https://github.com/K11MCH1/AdrenoToolsDrivers), [whitebelyash/freedreno_turnip-CI](https://github.com/whitebelyash/freedreno_turnip-CI),

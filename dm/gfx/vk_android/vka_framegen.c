@@ -18,8 +18,17 @@
 #include "lsfg/lsfg.h"
 #include "vka_fg_pace.h"   // PEANUTS(upstream-candidate): closed-loop pacing math
 #endif
+// PEANUTS: DM_FG_ENGINE=wfg: WFG (dm/gfx/vk_android/wfg, MIT, by qwertypower) in place of the LSFG chain; it needs no Lossless.dll. The pacer, the outputs and the present are LSFG's own, so it
+// is in only with NX_LSFG as well. vkr_dis.h has plain Vulkan types: never include WFG's vk_dispatch.h here (it #defines the bare vkFoo names, which vk.vkFoo would hit)
+#if defined(NX_LSFG) && defined(NX_WFG)
+#define FG_WFG 1
+#include "vkr_dis.h"
+#endif
 
 static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_state;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
+#ifdef FG_WFG
+static _Atomic int g_wfg, g_wfg_side = 180;   // PEANUTS: DM_FG_ENGINE=wfg; DM_WFG_FLOW=<px>: the optical flow's shorter side (64..1080; 128 fast, 180 balanced, 252 quality), not LSFG's percent
+#endif
 static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static void reason(const char *fmt, const char *a) { pthread_mutex_lock(&g_rmu); snprintf(g_reason, sizeof g_reason, fmt, a); pthread_mutex_unlock(&g_rmu); }
@@ -31,6 +40,10 @@ static void settings_init(void) {
     if ((e = getenv("DM_LSFG_MULT"))) atomic_store(&g_mult, atoi(e));
     if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
     if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
+#ifdef FG_WFG
+    if ((e = getenv("DM_FG_ENGINE"))) atomic_store(&g_wfg, strcmp(e, "wfg") == 0);
+    if ((e = getenv("DM_WFG_FLOW"))) atomic_store(&g_wfg_side, atoi(e));
+#endif
     e = getenv("DM_LSFG");
     atomic_compare_exchange_strong(&g_on, &exp, e && atoi(e) ? 1 : 0);
 }
@@ -71,6 +84,9 @@ static struct {
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;   // PEANUTS(upstream-candidate): prev_ng
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
+#ifdef FG_WFG
+    VkrDis *wfg; vka_img *in; VkImageView in_view; int in_ready;   // PEANUTS: WFG, and its input: the game frame's crop (RGBA8, the outputs' size), as the LSFG chain's is
+#endif
 } F;
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -106,10 +122,20 @@ static int load(void) {
 }
 
 static void teardown(void) {
+#ifdef FG_WFG
+    if (!F.chain && !F.out[0] && !F.wfg) return;
+#else
     if (!F.chain && !F.out[0]) return;
+#endif
     vka_queue_idle();   // (a CPU wait: a gate holding the queue opens, vka_dev.c)
     for (int i = 0; i < NFG; i++) if (F.fr[i].held) { vka_tex_drop(F.fr[i].held); F.fr[i].held = NULL; }
     lsfg_chain_free(F.chain); F.chain = NULL;
+#ifdef FG_WFG
+    if (F.wfg) { vkr_dis_destroy(F.wfg); F.wfg = NULL; }
+    if (F.in_view) { vk.vkDestroyImageView(V.dev, F.in_view, NULL); F.in_view = VK_NULL_HANDLE; }
+    if (F.in) { vka_tex_drop(F.in); F.in = NULL; }
+    F.in_ready = 0;
+#endif
     for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) {
         if (F.out_view[i]) vk.vkDestroyImageView(V.dev, F.out_view[i], NULL);
         F.out_view[i] = VK_NULL_HANDLE;
@@ -178,6 +204,24 @@ static int rebuild_now(VkExtent2D e, int flow) {
     return 1;
 }
 
+#ifdef FG_WFG
+// PEANUTS: WFG in place of the chain. Its input is F.in, a copy of the game frame's crop (the copy the chain's input gets), so the crop is WFG's whole frame (content = the whole
+// image) and its outputs are the crop's size, as the present shows them. WFG calls Vulkan through its own table, bound to the replay's loader and instance
+static int wfg_rebuild(VkExtent2D e, int side) {
+    teardown();
+    for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) if (!(F.out[i] = out_new(e, i, &F.out_view[i]))) { teardown(); return 0; }
+    if (!(F.in = out_new(e, LSFG_MAX_GENERATIONS, &F.in_view))) { teardown(); return 0; }
+    uint64_t t0 = now_ns();
+    if (!vkr_dis_bind_dispatch(vk.vkGetInstanceProcAddr, V.inst) || !(F.wfg = vkr_dis_create(V.dev, V.pd))) { teardown(); return 0; }
+    vkr_dis_configure(F.wfg, (uint32_t)side, 0, 0.0f);   // the pacer decides how many frames to generate: WFG's own planner is not used
+    VkrDisContentRect all = {0, 0, e.width, e.height};
+    if (!vkr_dis_prepare(F.wfg, e.width, e.height, VK_FORMAT_R8G8B8A8_UNORM, all)) { teardown(); return 0; }
+    F.ext = e; F.flow = side;
+    VLOG("frame generation: WFG for %ux%u made in %.1f ms (flow side %d)", e.width, e.height, (now_ns() - t0) / 1e6, side);
+    return 1;
+}
+#endif
+
 // DM_LSFG_DUMP=<n> (live; set it again to another value to dump again): the next n game frames that generate write their chain's images and their generated frames as
 // PNGs into the DM_CTL folder (lsfg-<count>-<name>.png), after the frame generation's submission is done; the present waits for it (a diagnostic: the frame hitches).
 // RGBA8 as it is, R8 as grey, RGBA16F (motion) channel by channel as grey around 128 scaled to the largest magnitude, logged
@@ -244,13 +288,17 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     settings_init();
     *hold = 0; *out_period = 0;
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
+    int wfg = 0;   // PEANUTS: DM_FG_ENGINE=wfg
+#ifdef FG_WFG
+    wfg = atomic_load(&g_wfg); if (wfg) flow = atomic_load(&g_wfg_side);
+#endif
     if (!on) {
-        if (F.chain) { teardown(); VLOG("frame generation off"); }
+        if (F.chain || F.out[0]) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
         vka_fps_fg(F.state < 0 ? -1 : 0, 1);
         return 0;
     }
-    if (!load()) { vka_fps_fg(-1, 1); return 0; }
+    if (!wfg && !load()) { vka_fps_fg(-1, 1); return 0; }   // WFG needs no Lossless.dll
     // The game's frame period is never shorter than the host's frame limit allows (hle_fpslock.c): a game that asks for interval 1 (16.7 ms) but is held to 30 fps has two
     // refreshes of a 60 Hz panel a frame, room for one generated frame, and its output rate is 60, not 120. Donkey Kong Bananza's presents ride the host's tick
     // (DM_PRESENT_INTERVAL=display, 8.3 ms at 120 Hz) whatever its limit
@@ -284,8 +332,17 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (wv) { static int told; if (!told++) VLOG("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu): copied in its own format",
                                                 (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial); }
     VkExtent2D e = {(uint32_t)cw, (uint32_t)ch};
-    if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
-        if (!rebuild(e, flow)) { vka_tex_drop(im); unavailable("%s", "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
+    int built = F.chain != NULL;
+#ifdef FG_WFG
+    if (wfg) built = F.wfg != NULL;
+#endif
+    if (!built || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
+        int ok;
+#ifdef FG_WFG
+        if (wfg) { vka_gate_host_stall(1); ok = wfg_rebuild(e, flow); vka_gate_host_stall(0); } else
+#endif
+        ok = rebuild(e, flow);
+        if (!ok) { vka_tex_drop(im); unavailable("%s", wfg ? "WFG could not be made (see logcat, tags VkDispatch and WFG, and the [RED] lines)" : "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
     F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
@@ -318,15 +375,32 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
+    VkImage dst_in = F.chain ? lsfg_chain_input(F.chain, count) : VK_NULL_HANDLE;
+#ifdef FG_WFG
+    if (wfg) {
+        dst_in = F.in->img;
+        if (!F.in_ready) { vka_img_barrier(cb, dst_in, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); F.in_ready = 1; }
+    }
+#endif
     if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
         VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
-        vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dst_in, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     } else {
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
-        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dst_in, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     }
+#ifdef FG_WFG
+    if (wfg) {   // every game frame goes in (with no generations WFG only keeps the frame); generation g of ng between the previous frame and this one, into the output g
+        vka_barrier(cb);   // the copy into F.in before WFG reads it
+        vkr_dis_process(F.wfg, cb, F.in->img, e.width, e.height, (uint32_t)ng);
+        for (size_t g = 0; g < ng; g++) vkr_dis_generate_into(F.wfg, cb, (uint32_t)g, (uint32_t)g, F.out[g]->img, VK_NULL_HANDLE, e.width, e.height, F.in->img);
+    } else {
+#endif
     if (warm) lsfg_chain_shared(F.chain, cb, count);
     for (size_t g = 0; g < ng; g++) lsfg_chain_generate(F.chain, cb, count, ng, g);
+#ifdef FG_WFG
+    }
+#endif
     vka_barrier(cb);   // the outputs for the presents after this
     vk.vkEndCommandBuffer(cb);
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -338,7 +412,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; }
     { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
-      if (left > 0 && ng) { left--; fg_dump(k, count, ng); } }
+      if (left > 0 && ng && F.chain) { left--; fg_dump(k, count, ng); } }   // (the chain's images: not with WFG)
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     F.prev_ng = ng;   // PEANUTS(upstream-candidate)
     double interval = po.interval;

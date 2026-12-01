@@ -46,7 +46,7 @@ While Preparing shaders shows, during a shader preparation and while the game's 
 - **Full game speed at low frame rates** (games whose speed follows their frame rate) and **Hold 60 fps: never drop to 30, no frame holds** (Mario Kart World).
 - **Upscaler** (and **FSR sharpness**): for a game whose upscaler the app replaces; applies from the next frame. Hidden for a game with Resolution presets unless Settings > Help > Tester settings is on.
 - **Dynamic resolution**: a slider from Off to 30 % (Donkey Kong Bananza).
-- **Frame generation**: the on switch, target, multiplier and motion estimation resolution ([Settings: Performance](Settings-Performance#frame-generation)).
+- **Frame generation**: the on switch, engine (**LSFG** or **WFG**, applied from the next frame with one short stall), target, multiplier, and motion estimation resolution (LSFG) or motion quality (WFG: Fast, Balanced, Quality) ([Settings: Performance](Settings-Performance#frame-generation)).
 - The game's own **live** switches, if its profile has any.
 
 The live lines on this tab (the frame rate now) refresh twice a second while it shows.

@@ -55,7 +55,7 @@ import dev.peanuts.display.RunningDisplayPolicy;
 import dev.peanuts.display.RunningDisplayPolicy.Mode;
 class Native {
     static Activity activity; static int calls;
-    static void frameGenSet(boolean on,int mult,int target,int flow) {
+    static void frameGenSet(boolean on,int mult,int target,int flow,int engine) {
         if(on && activity!=null && activity.window.attrs.preferredDisplayModeId!=0)
             throw new AssertionError("native enable preceded request release");
         calls++;
@@ -66,6 +66,8 @@ class Lsfg {
     static int multiplier(Context c){return 2;}
     static int target(Context c){return 0;}
     static int flow(Context c){return 50;}
+    static int engine(Context c){return 0;}
+    static int wfgFlow(Context c){return 180;}
 '''+push+'''
 }
 public class DisplayTest {
@@ -149,7 +151,7 @@ public class DisplayTest {
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-static _Atomic int g_on=-1,g_mult=2,g_target,g_flow=75;
+static _Atomic int g_on=-1,g_mult=2,g_target,g_flow=75,g_retry=1;
 static int initial;
 static const char *environment(const char *key) {return !strcmp(key,"DM_LSFG") ? initial ? "1" : "0" : NULL;}
 #define getenv environment
@@ -158,8 +160,8 @@ static const char *environment(const char *key) {return !strcmp(key,"DM_LSFG") ?
 int main(void) {
     initial=1;
     assert(nxhost_framegen_enabled()==1); // requested state before renderer initialization
-    nxhost_framegen_set(0,2,0,75); assert(nxhost_framegen_enabled()==0);
-    nxhost_framegen_set(1,4,120,50); assert(nxhost_framegen_enabled()==1);
+    nxhost_framegen_set(0,2,0,75,0); assert(nxhost_framegen_enabled()==0);
+    nxhost_framegen_set(1,4,120,50,0); assert(nxhost_framegen_enabled()==1);
     return 0;
 }
 '''

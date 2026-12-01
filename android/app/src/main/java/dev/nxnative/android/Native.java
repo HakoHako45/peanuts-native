@@ -105,8 +105,9 @@ final class Native {
     /** PEANUTS: active display's required buffer-queue lead in nanoseconds; zero means unavailable. */
     static native void presentationDeadlineSet(long deadlineNanos);
 
-    /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), flow scale % (0 = auto). */
-    static native void frameGenSet(boolean on, int multiplier, int targetRate, int flowPct);
+    /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), flow scale % (0 = auto), engine
+     *  (0 LSFG; 1 WFG, whose flow argument is then its motion size in px, 0 = 180). */
+    static native void frameGenSet(boolean on, int multiplier, int targetRate, int flowPct, int engine);
 
     /** "<state> <reason>": state 0 off, 1 generating, 2 on and not generating, -1 unavailable, -2 not in this host. */
     static native String frameGenStatus();

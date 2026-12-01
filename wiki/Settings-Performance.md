@@ -99,10 +99,10 @@ Folded on a phone; tap **Show**. These are for testers; the defaults are the tes
 
 ## Frame generation
 
-- **What it does:** adds generated frames between the game's frames, using Lossless Scaling's frame generation (LSFG). It needs a `Lossless.dll` you already own: the app looks in `Documents/Emulation/bios`, `Switch2` and `Download` on the phone's storage and copies the first it finds, or you pick one with **Pick Lossless.dll**. Without a usable file the overlay says LSFG is unavailable.
-- **Settings:** on / off; **Target frame rate** (Fixed, 60, 90, 120); **Frames per game frame** (2x, 3x, 4x, with Fixed); **Motion estimation resolution** (25, 50, 75, 100 %; lower is faster). The in-game panel applies changes from the next frame.
+- **What it does:** adds generated frames between the game's frames. The engine is **LSFG** (Lossless Scaling's frame generation) or **WFG** (built in, no DLL). LSFG needs a `Lossless.dll` you already own: the app looks in `Documents/Emulation/bios`, `Switch2` and `Download` on the phone's storage and copies the first it finds, or you pick one with **Pick Lossless.dll**. Without a usable file the overlay says LSFG is unavailable.
+- **Settings:** on / off; **Engine** (LSFG or WFG, applied from the next frame with one short stall while the other engine is made); **Target frame rate** (Fixed, 60, 90, 120); **Frames per game frame** (2x, 3x, 4x, with Fixed); **Motion estimation resolution** for LSFG (25, 50, 75, 100 %; lower is faster) or **Motion quality** for WFG (Fast, Balanced, Quality). The in-game panel applies changes from the next frame.
 - **What to expect:** the game's own frame is shown last, so the picture is one game frame behind. The app also makes no more generated frames than the screen's refresh leaves room for. A game that is limited by the GPU gets no free frames from it: how much it costs on a phone is **not measured yet** in this wiki.
-- **Default:** off; motion estimation 50 %.
+- **Default:** off; LSFG; motion estimation 50 %; WFG motion quality Balanced.
 
 ## Overlay
 

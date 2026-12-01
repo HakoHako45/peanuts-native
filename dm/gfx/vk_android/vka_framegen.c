@@ -26,8 +26,9 @@
 #endif
 
 static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_state;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
+static _Atomic int g_retry = 1;   // PEANUTS: a setting change lets WFG try again (vka_fg_frame)
 #ifdef FG_WFG
-static _Atomic int g_wfg, g_wfg_side = 180;   // PEANUTS: DM_FG_ENGINE=wfg; DM_WFG_FLOW=<px>: the optical flow's shorter side (64..1080; 128 fast, 180 balanced, 252 quality), not LSFG's percent
+static _Atomic int g_engine, g_wfg_side = 180;   // PEANUTS: g_engine 0 LSFG, 1 WFG (live); g_wfg_side: DM_WFG_FLOW=<px>, the optical flow's shorter side (64..1080; 128 fast, 180 balanced, 252 quality), not LSFG's percent
 #endif
 static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
@@ -41,7 +42,7 @@ static void settings_init(void) {
     if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
     if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
 #ifdef FG_WFG
-    if ((e = getenv("DM_FG_ENGINE"))) atomic_store(&g_wfg, strcmp(e, "wfg") == 0);
+    if ((e = getenv("DM_FG_ENGINE"))) atomic_store(&g_engine, strcmp(e, "wfg") == 0);
     if ((e = getenv("DM_WFG_FLOW"))) atomic_store(&g_wfg_side, atoi(e));
 #endif
     e = getenv("DM_LSFG");
@@ -51,12 +52,26 @@ static void settings_init(void) {
 // PEANUTS: let window display policy observe initialized requested FG state independently of rendering warm-up.
 int nxhost_framegen_enabled(void) { settings_init(); return atomic_load(&g_on) > 0; }
 
-void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct) {
+void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct, int engine) {
     atomic_store(&g_mult, multiplier < 2 ? 2 : multiplier > 4 ? 4 : multiplier);
     atomic_store(&g_target, target_rate < 0 ? 0 : target_rate);
+#ifdef FG_WFG
+    const char *ename;
+    if (engine) {   // PEANUTS: WFG: flow_pct is the motion size in px
+        atomic_store(&g_wfg_side, flow_pct <= 0 ? 180 : flow_pct < 64 ? 64 : flow_pct > 1080 ? 1080 : flow_pct);
+        atomic_store(&g_engine, 1); ename = "wfg";
+    } else {
+        atomic_store(&g_flow, flow_pct <= 0 ? 0 : flow_pct < 25 ? 25 : flow_pct > 100 ? 100 : flow_pct);
+        atomic_store(&g_engine, 0); ename = "lsfg";
+    }
+#else
+    (void)engine; const char *ename = "lsfg";
     atomic_store(&g_flow, flow_pct <= 0 ? 0 : flow_pct < 25 ? 25 : flow_pct > 100 ? 100 : flow_pct);
+#endif
+    (void)ename;   // (VLOG may discard its arguments, as the unit test's does)
+    atomic_store(&g_retry, 1);
     atomic_store(&g_on, on ? 1 : 0);
-    VLOG("frame generation: %s, x%d, target %d fps, flow %d%%", on ? "on" : "off", atomic_load(&g_mult), atomic_load(&g_target), atomic_load(&g_flow));
+    VLOG("frame generation: %s, x%d, target %d fps, flow %d%%, engine %s", on ? "on" : "off", atomic_load(&g_mult), atomic_load(&g_target), atomic_load(&g_flow), ename);
 }
 
 int nxhost_framegen_status(char *buf, int n) {
@@ -84,13 +99,18 @@ static struct {
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;   // PEANUTS(upstream-candidate): prev_ng
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
+    char lsfg_why[256]; int wfg_bad;   // PEANUTS: each engine's failure, so switching to the other one still works (lsfg_bad, vka_fg_frame)
 #ifdef FG_WFG
     VkrDis *wfg; vka_img *in; VkImageView in_view; int in_ready;   // PEANUTS: WFG, and its input: the game frame's crop (RGBA8, the outputs' size), as the LSFG chain's is
 #endif
 } F;
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
-static void unavailable(const char *why, const char *a) { F.state = -1; reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
+static void unavailable(const char *why, const char *a) { reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
+static void lsfg_bad(const char *why, const char *a) {   // PEANUTS: LSFG's own latch and reason: a WFG failure must not close LSFG (and the other way round)
+    F.state = -1; unavailable(why, a);
+    pthread_mutex_lock(&g_rmu); snprintf(F.lsfg_why, sizeof F.lsfg_why, "%s", g_reason); pthread_mutex_unlock(&g_rmu);
+}
 
 // The device must have what the shaders use (Float16, StorageImageExtendedFormats, StorageImageWriteWithoutFormat), null descriptors, and storage images of the chain's formats
 static int device_ok(void) {
@@ -104,7 +124,7 @@ static int device_ok(void) {
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, fmts[i], &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) miss = "storage images of R8, RGBA8 or RGBA16F";
     }
-    if (miss) { unavailable("the GPU lacks %s", miss); return 0; }
+    if (miss) { lsfg_bad("the GPU lacks %s", miss); return 0; }
     return 1;
 }
 
@@ -112,10 +132,10 @@ static int load(void) {
     if (F.state) return F.state > 0;
     if (!device_ok()) return 0;
     const char *path = getenv("DM_LSFG_DLL");
-    if (!path || !*path) { unavailable("%s", "no Lossless.dll (the launcher looks in Documents/Emulation/bios, Switch2 and the app's files; or pick it in the launcher)"); return 0; }
+    if (!path || !*path) { lsfg_bad("%s", "no Lossless.dll (the launcher looks in Documents/Emulation/bios, Switch2 and the app's files; or pick it in the launcher)"); return 0; }
     uint64_t t0 = now_ns();
     int r = lsfg_dll_load(path, &F.mods);
-    if (r) { char b[200]; snprintf(b, sizeof b, "%s: %s", path, lsfg_status_name(r)); unavailable("%s", b); return 0; }
+    if (r) { char b[200]; snprintf(b, sizeof b, "%s: %s", path, lsfg_status_name(r)); lsfg_bad("%s", b); return 0; }
     VLOG("frame generation: %d shaders from %s (%.1f ms)", F.mods.n, path, (now_ns() - t0) / 1e6);
     F.state = 1;
     return 1;
@@ -286,19 +306,23 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
                  double acq_s, double game_wait_s, vka_img **gen, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
     settings_init();
+    if (atomic_exchange(&g_retry, 0)) F.wfg_bad = 0;   // PEANUTS: a setting change lets WFG try again
     *hold = 0; *out_period = 0;
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
-    int wfg = 0;   // PEANUTS: DM_FG_ENGINE=wfg
+    int wfg = 0;   // PEANUTS: DM_FG_ENGINE=wfg (live: nxhost_framegen_set)
 #ifdef FG_WFG
-    wfg = atomic_load(&g_wfg); if (wfg) flow = atomic_load(&g_wfg_side);
+    wfg = atomic_load(&g_engine); if (wfg) flow = atomic_load(&g_wfg_side);
 #endif
     if (!on) {
         if (F.chain || F.out[0]) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
-        vka_fps_fg(F.state < 0 ? -1 : 0, 1);
+        vka_fps_fg((wfg ? F.wfg_bad : F.state < 0) ? -1 : 0, 1);   // PEANUTS: the active engine's state, not the other one's
         return 0;
     }
-    if (!wfg && !load()) { vka_fps_fg(-1, 1); return 0; }   // WFG needs no Lossless.dll
+    if (wfg ? F.wfg_bad : !load()) {   // WFG needs no Lossless.dll
+        if (!wfg && F.state < 0 && F.lsfg_why[0]) { reason("%s", F.lsfg_why); atomic_store(&g_state, -1); }   // PEANUTS: LSFG's reason again after switching back
+        vka_fps_fg(-1, 1); return 0;
+    }
     // The game's frame period is never shorter than the host's frame limit allows (hle_fpslock.c): a game that asks for interval 1 (16.7 ms) but is held to 30 fps has two
     // refreshes of a 60 Hz panel a frame, room for one generated frame, and its output rate is 60, not 120. Donkey Kong Bananza's presents ride the host's tick
     // (DM_PRESENT_INTERVAL=display, 8.3 ms at 120 Hz) whatever its limit
@@ -342,7 +366,15 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         if (wfg) { vka_gate_host_stall(1); ok = wfg_rebuild(e, flow); vka_gate_host_stall(0); } else
 #endif
         ok = rebuild(e, flow);
-        if (!ok) { vka_tex_drop(im); unavailable("%s", wfg ? "WFG could not be made (see logcat, tags VkDispatch and WFG, and the [RED] lines)" : "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
+        if (!ok) {
+            vka_tex_drop(im);
+#ifdef FG_WFG
+            if (wfg) { F.wfg_bad = 1; unavailable("%s", "WFG could not be made (see logcat, tags VkDispatch and WFG, and the [RED] lines)"); }
+            else
+#endif
+            lsfg_bad("%s", "the frame generation chain could not be made (see the [RED] lines)");
+            vka_fps_fg(-1, 1); return 0;
+        }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
     F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
